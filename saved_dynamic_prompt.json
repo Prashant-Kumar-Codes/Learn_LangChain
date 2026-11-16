@@ -1,0 +1,21 @@
+{
+  "lc": 1,
+  "type": "constructor",
+  "id": [
+    "langchain",
+    "prompts",
+    "prompt",
+    "PromptTemplate"
+  ],
+  "kwargs": {
+    "input_variables": [
+      "lines",
+      "mood",
+      "topic_name"
+    ],
+    "template": "You are an general purpose assistent. You have to assist the students to learn the topic below in simple words with good explanation in the following mood in the given lines.\nThe topic is {topic_name}. The mood of explanation is {mood}. Explain it in {lines} lines.",
+    "template_format": "f-string",
+    "validate_template": true
+  },
+  "name": "PromptTemplate"
+}
