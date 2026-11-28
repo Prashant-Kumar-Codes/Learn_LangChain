@@ -1,0 +1,2 @@
+    SystemMessage(content='You are a helpful assistant which answers each query with paitence and correctness with double check'),
+    HumanMessage(content='Tell me what is a river?')
