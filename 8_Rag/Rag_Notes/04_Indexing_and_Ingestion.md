@@ -1,156 +1,118 @@
 # Indexing and Ingestion
 
-The indexing stage transforms source documents into searchable information.
-
-## Pipeline overview
+Indexing transforms source data into searchable units. It is usually performed offline or when documents change, rather than for every question.
 
 ```text
-Source
-  -> Load
-  -> Clean
-  -> Split
-  -> Enrich metadata
-  -> Embed
-  -> Store
+Source -> Load/parse -> Clean -> Split -> Add metadata -> Embed -> Store
 ```
 
-## Document loading
+## 1. Load and parse
 
-Loading means extracting usable text from a source.
+A loader extracts data into documents; a parser determines how source structure becomes text. Select both based on the source. For example, a born-digital PDF can use text extraction, while a scanned PDF may need OCR. A layout-aware parser may be necessary for tables, columns, or reading order.
 
-Consider:
+Preserve metadata that will help with citations, filtering, and updates: stable document ID, source path/URL, page, heading, timestamp/version, and access attributes. Refer to [RAG Components](02_RAG_Components.md) for loader families and LangChain's loader interface.
 
-- PDFs can contain columns, tables, headers, footers, or scanned text.
-- HTML can contain navigation and ads that add noise.
-- Database records may need conversion into readable text.
-- OCR may be needed for scanned images.
+## 2. Clean and normalize
 
-Preserve source metadata whenever possible.
+Remove noise without changing meaning:
 
-## Cleaning
+- Remove repeated headers, footers, navigation, and boilerplate when they are not useful.
+- Normalize whitespace and represent tables in a readable form.
+- Preserve code, punctuation, identifiers, and meaningful formatting.
+- Deduplicate repeated material where appropriate.
 
-Cleaning should remove material that harms retrieval without deleting meaningful content.
+Over-cleaning can delete the exact terms users search for. Keep a path back to the original source so extracted text can be checked.
 
-Examples:
+## 3. Split into chunks
 
-- Remove repeated headers and footers.
-- Normalize whitespace.
-- Convert tables into a readable format.
-- Remove navigation text from web pages.
-- Preserve code blocks and technical symbols.
+Chunking sets the retrieval unit. A good chunk contains enough context to interpret an idea, while staying focused enough to match a query. Choose the strategy based on content structure:
 
-Cleaning must be tested because overly aggressive normalization can remove useful information.
+| Strategy | How it works | Good fit | Trade-off |
+|---|---|---|---|
+| Fixed character length | Cuts at a character limit, optionally overlapping | Quick baseline for plain text | Does not respect token count or meaning |
+| Recursive separators | Tries paragraph, line, sentence, then smaller boundaries | General-purpose prose; practical default | A chunk may still split a concept |
+| Token-aware | Enforces a tokenizer-based size | Strict model context or embedding limits | Tokenizer-specific and may split structure |
+| Sentence/paragraph | Keeps sentence or paragraph boundaries | FAQ, articles, transcript segments | Units can be too short or too large |
+| Structure-aware | Splits on headings, HTML elements, code syntax, or other document structure | Markdown, HTML, code, manuals | Requires clean structure; sections vary in size |
+| Semantic | Uses similarity/topic changes between neighboring text to find boundaries | Long narrative material with topic shifts | More computation and additional tuning |
+| Parent-child | Indexes small child passages but returns a larger parent section | Precise matching while retaining surrounding context | Requires storing and resolving parent documents |
 
-## Chunking strategies
+Some pipelines combine strategies, for example splitting Markdown by headings and recursively splitting sections that exceed a token budget. Chunk overlap can recover context around a boundary, but excessive overlap creates duplicate results and index bloat.
 
-### Fixed-size chunks
+There is no universally best size. Small chunks improve precision but may omit qualifiers; large chunks preserve context but can dilute relevance and consume prompt tokens. Tune size and overlap with real questions and retrieval evaluation.
 
-Fixed-size chunks contain a target number of characters or tokens with optional overlap.
+### LangChain examples
 
-Pros:
+Recursive splitting works well as a starting point for unstructured text:
 
-- Simple
-- Predictable
+```python
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-Cons:
+splitter = RecursiveCharacterTextSplitter(
+    chunk_size=800,
+    chunk_overlap=120,
+    add_start_index=True,
+)
+chunks = splitter.split_documents(documents)
+```
 
-- May split sentences or concepts
+For Markdown, split by headings first, then split unusually long sections if needed:
 
-### Recursive chunks
+```python
+from langchain_text_splitters import MarkdownHeaderTextSplitter
 
-Recursive splitting prefers natural boundaries such as paragraphs and sentences before cutting smaller pieces.
+headers = [("#", "h1"), ("##", "h2"), ("###", "h3")]
+splitter = MarkdownHeaderTextSplitter(headers_to_split_on=headers)
+sections = splitter.split_text(markdown_text)
+```
 
-It is a practical default for unstructured text.
+Splitter packages can be installed separately (for example, `langchain-text-splitters`). The exact `chunk_size` unit depends on the splitter; use a token-aware splitter when the constraint is model tokens rather than characters.
 
-### Section-based chunks
+## 4. Add stable IDs and metadata
 
-Each heading or section becomes a chunk.
+Metadata enables filtering, access control, source display, and lifecycle management. Keep a stable source/document ID and, when useful, a chunk ID and section/page. Do not rely on chunk text as the sole identifier: edits change text and may leave obsolete chunks behind.
 
-Pros:
+For authorization-sensitive data, associate each chunk with trustworthy access metadata and apply authorization as part of retrieval. Do not expose documents first and attempt to hide them only in the UI.
 
-- Preserves document structure
+## 5. Embed
 
-Cons:
+An embedding model converts each chunk into a vector for dense semantic search. Select a model based on domain/language quality, privacy, latency, cost, vector dimensions, and deployment. Use a compatible model and configuration at query time. Re-embedding may be required when switching models or changing the embedding pipeline.
 
-- Section sizes can vary
+Embedding is not required for every retrieval design: sparse keyword search can operate on text without embeddings, and hybrid systems use both.
 
-### Semantic chunks
+## 6. Store and maintain the index
 
-Semantic splitting identifies topic changes and creates chunks around meaningful sections.
+The index may store the text itself or references to source content, plus vectors, metadata, and IDs. Plan how to:
 
-Pros:
+- Add new documents and update changed documents.
+- Delete removed documents and all their chunks.
+- Avoid duplicates using stable IDs, hashes, or source versions.
+- Rebuild/re-embed when parsing or embedding configuration changes.
+- Back up, version, and monitor the index.
 
-- Can preserve conceptual units
+An incremental update should replace stale chunks, not simply append new versions. Test that deletion and permission changes take effect in search results.
 
-Cons:
+## Example: minimal LangChain indexing path
 
-- More expensive and complex
+This illustrates the component sequence. The loader, embedding provider, and vector-store integration may require optional packages and provider-specific credentials.
 
-## Chunk size guidance
+```python
+from langchain_community.document_loaders import TextLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_chroma import Chroma
 
-There is no universally optimal chunk size.
+documents = TextLoader("handbook.txt", encoding="utf-8").load()
+chunks = RecursiveCharacterTextSplitter(
+    chunk_size=800, chunk_overlap=120
+).split_documents(documents)
 
-- Short chunks improve precise retrieval but may lack context.
-- Large chunks preserve context but can dilute relevance and consume tokens.
-- Overlap helps recover information near boundaries.
+# embeddings is a configured LangChain Embeddings implementation.
+store = Chroma.from_documents(
+    documents=chunks,
+    embedding=embeddings,
+    collection_name="handbook",
+    persist_directory="./chroma_db",
+)
+```
 
-Tune chunk size using real questions and retrieval metrics.
-
-## Embedding
-
-Embedding is the conversion of chunks into vectors.
-
-Choose an embedding model based on:
-
-- Language support
-- Domain relevance
-- Vector dimensions
-- Latency
-- Privacy
-- Local or hosted deployment
-- Index cost
-
-Do not silently switch embedding models after indexing; existing vectors may not be compatible with the new model.
-
-## Vector store indexing
-
-The vector store stores:
-
-- Text or a reference to text
-- Embedding vector
-- Metadata
-- Source ID
-
-A production design should support:
-
-- Incremental updates
-- Duplicate detection
-- Document deletion
-- Re-indexing
-- Versioning
-- Access filtering
-
-## Incremental ingestion
-
-A knowledge base should not require rebuilding everything for every source change.
-
-Track a document hash or version:
-
-- New document -> add
-- Changed document -> remove old chunks and add new chunks
-- Deleted document -> remove all associated chunks
-- Unchanged document -> skip
-
-## Pre-retrieval metadata
-
-Metadata can be used to filter results by:
-
-- Department
-- Date range
-- Language
-- User permissions
-- Product
-- Document type
-- Region
-
-Security filtering is especially important when users must not see documents outside their permissions.
+For a production corpus, also assign stable IDs, track source versions, handle deletions, and verify metadata and access filters. A successful `from_documents` call alone does not demonstrate that the resulting index is correct.
