@@ -218,3 +218,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# custom files and folders
+chroma_langchain_db/
+chroma_db1/
+*.sqlite3
+*.bin
